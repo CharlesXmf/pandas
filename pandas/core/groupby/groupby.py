@@ -787,6 +787,29 @@ class BaseGroupBy(PandasObject, SelectionMixin[NDFrameT], GroupByIndexingMixin):
 OutputFrameOrSeries = TypeVar("OutputFrameOrSeries", bound=NDFrame)
 
 
+def _is_numpy_int64_or_uint64(dtype) -> bool:
+    """Whether dtype is NumPy int64/uint64, which float64 cannot represent exactly."""
+    return lib.is_np_dtype(dtype, "iu") and dtype.itemsize == 8
+
+
+def _diff_numpy_int64(arr: np.ndarray, indexer: np.ndarray) -> np.ndarray:
+    """
+    Subtract lagged values as Python ints, returning float64.
+
+    ``GroupBy.shift`` upcasts int64/uint64 to float64 so it can hold NA, which
+    rounds values above ``2**53`` before the subtraction (GH#73125). Subtracting
+    as Python integers keeps operand precision and avoids uint64/int64 wraparound.
+    """
+    out = np.full(len(arr), np.nan)
+    valid = indexer != -1
+    if valid.any():
+        left = arr[valid]
+        right = arr[indexer[valid]]
+        # Object dtype uses Python ints so the difference cannot wrap.
+        out[valid] = np.subtract(left.astype(object), right.astype(object))
+    return out
+
+
 class GroupBy(BaseGroupBy[NDFrameT]):
     """
     Class for grouping and aggregating relational data.
@@ -5527,7 +5550,36 @@ class GroupBy(BaseGroupBy[NDFrameT]):
             if to_coerce:
                 shifted = shifted.astype(dict.fromkeys(to_coerce, "float32"))
 
-        return obj - shifted
+        result = obj - shifted
+
+        # GH#73125 - GroupBy.shift upcasts numpy int64/uint64 to float64, rounding
+        # values above 2**53 before the subtraction. Recompute those columns with
+        # integer arithmetic, matching Series.diff.
+        needs_int64_fix = len(obj) > 0 and (
+            _is_numpy_int64_or_uint64(obj.dtype)
+            if obj.ndim == 1
+            else any(_is_numpy_int64_or_uint64(dtype) for dtype in obj.dtypes)
+        )
+        if needs_int64_fix:
+            indexer = np.empty(len(self._grouper.ids), dtype=np.int64)
+            libgroupby.group_shift_indexer(
+                indexer, self._grouper.ids, self._grouper.ngroups, periods
+            )
+            if obj.ndim == 1:
+                result = obj._constructor(
+                    _diff_numpy_int64(obj._values, indexer),
+                    index=obj.index,
+                    name=obj.name,
+                    copy=False,
+                )
+            else:
+                result = result.copy()
+                for i, dtype in enumerate(obj.dtypes):
+                    if _is_numpy_int64_or_uint64(dtype):
+                        result.iloc[:, i] = _diff_numpy_int64(
+                            obj.iloc[:, i]._values, indexer
+                        )
+        return result
 
     @final
     def pct_change(

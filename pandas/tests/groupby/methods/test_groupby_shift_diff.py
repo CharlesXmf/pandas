@@ -321,3 +321,123 @@ def test_shift_na_key_periods_zero_fill_value():
     result = df.groupby("key").shift(periods=0, fill_value=-1.0)
     expected = pd.DataFrame({"val": [1.0, -1.0, 4.0]})
     tm.assert_frame_equal(result, expected)
+
+
+@pytest.mark.parametrize("dtype", ["int64", "uint64"])
+@pytest.mark.parametrize(
+    "periods, grouper, expected_values",
+    [
+        (1, [0, 0, 0, 0], [np.nan, 100.0, 150.0, 750.0]),
+        (2, [0, 0, 0, 0], [np.nan, np.nan, 250.0, 900.0]),
+        (1, [0, 0, 1, 1], [np.nan, 100.0, np.nan, 750.0]),
+    ],
+)
+def test_group_diff_large_int_precision(dtype, periods, grouper, expected_values):
+    # GH#73125 - values above 2**53 are not exact in float64
+    vals = [1_700_000_000_000_000_000 + d for d in (0, 100, 250, 1000)]
+    ser = pd.Series(vals, dtype=dtype)
+    result = ser.groupby(grouper).diff(periods=periods)
+    expected = pd.Series(expected_values)
+    tm.assert_series_equal(result, expected)
+
+
+def test_group_diff_large_int64_negative_periods():
+    # GH#73125
+    vals = [1_700_000_000_000_000_000 + d for d in (0, 100, 250, 1000)]
+    ser = pd.Series(vals, dtype="int64")
+    result = ser.groupby([0, 0, 0, 0]).diff(periods=-1)
+    expected = pd.Series([-100.0, -150.0, -750.0, np.nan])
+    tm.assert_series_equal(result, expected)
+
+
+@pytest.mark.parametrize("dtype", ["int64", "uint64"])
+def test_group_diff_large_int_matches_series_diff(dtype):
+    # GH#73125
+    vals = [1_700_000_000_000_000_000 + d for d in (0, 100, 250, 1000)]
+    ser = pd.Series(vals, dtype=dtype)
+    gb = ser.groupby([0, 0, 0, 0])
+    tm.assert_series_equal(gb.diff(), ser.diff())
+    tm.assert_series_equal(gb.diff(periods=2), ser.diff(periods=2))
+    if dtype == "int64":
+        # uint64 Series.diff wraps negative differences; GroupBy.diff does not
+        tm.assert_series_equal(gb.diff(periods=-1), ser.diff(periods=-1))
+
+
+def test_group_diff_large_uint64_above_int64_max():
+    # GH#73125 - uint64 values that do not fit in int64
+    vals = [18_000_000_000_000_000_000 + d for d in (0, 100, 250, 1000)]
+    ser = pd.Series(vals, dtype="uint64")
+    result = ser.groupby([0, 0, 0, 0]).diff()
+    expected = pd.Series([np.nan, 100.0, 150.0, 750.0])
+    tm.assert_series_equal(result, expected)
+
+
+def test_group_diff_large_int_frame():
+    # GH#73125
+    vals = [1_700_000_000_000_000_000 + d for d in (0, 100, 250, 1000)]
+    df = pd.DataFrame({"a": [0, 0, 0, 0], "b": vals, "c": [1.0, 2.0, 3.0, 4.0]})
+    result = df.groupby("a").diff()
+    expected = pd.DataFrame(
+        {"b": [np.nan, 100.0, 150.0, 750.0], "c": [np.nan, 1.0, 1.0, 1.0]}
+    )
+    tm.assert_frame_equal(result, expected)
+
+
+def test_group_diff_large_int_na_key():
+    # GH#73125, GH#70996
+    ser = pd.Series(
+        [1_700_000_000_000_000_000 + d for d in (0, 100, 250)],
+        dtype="int64",
+    )
+    result = ser.groupby([0, np.nan, 0]).diff()
+    expected = pd.Series([np.nan, np.nan, 250.0])
+    tm.assert_series_equal(result, expected)
+
+
+@pytest.mark.parametrize("dtype", ["Int64", "UInt64"])
+def test_group_diff_large_nullable_int(dtype):
+    # GH#73125
+    vals = [1_700_000_000_000_000_000 + d for d in (0, 100, 250, 1000)]
+    ser = pd.Series(vals, dtype=dtype)
+    result = ser.groupby([0, 0, 0, 0]).diff()
+    expected = ser.diff()
+    tm.assert_series_equal(result, expected)
+
+
+@pytest.mark.parametrize("dtype", ["Int64", "UInt64"])
+def test_group_diff_large_nullable_int_with_na(dtype):
+    # GH#73125
+    ser = pd.Series(
+        [1_700_000_000_000_000_000, pd.NA, 1_700_000_000_000_000_250],
+        dtype=dtype,
+    )
+    result = ser.groupby([0, 0, 0]).diff()
+    expected = ser.diff()
+    tm.assert_series_equal(result, expected)
+
+
+def test_group_diff_uint64_negative_difference():
+    # GH#73125 - do not wrap unsigned differences that fit in float64
+    ser = pd.Series([100, 0], dtype="uint64")
+    result = ser.groupby([0, 0]).diff()
+    expected = pd.Series([np.nan, -100.0])
+    tm.assert_series_equal(result, expected)
+
+
+def test_group_diff_int64_overflow_difference():
+    # GH#73125 - int64 subtraction of 2**62 - (-2**62) overflows; float64 is exact
+    ser = pd.Series([-(2**62), 2**62], dtype="int64")
+    result = ser.groupby([0, 0]).diff()
+    expected = pd.Series([np.nan, float(2**63)])
+    tm.assert_series_equal(result, expected)
+
+
+def test_group_diff_large_int_duplicate_columns():
+    # GH#73125
+    vals = [1_700_000_000_000_000_000 + d for d in (0, 100, 250)]
+    df = pd.DataFrame({"a": [0, 0, 0], "b": vals, "c": vals})
+    df.columns = ["a", "b", "b"]
+    result = df.groupby("a").diff()
+    expected = pd.DataFrame({"b": [np.nan, 100.0, 150.0], "b2": [np.nan, 100.0, 150.0]})
+    expected.columns = ["b", "b"]
+    tm.assert_frame_equal(result, expected)
