@@ -1130,6 +1130,13 @@ class TestTableOrientReader:
         result = pd.read_json(out, orient="table")
         tm.assert_frame_equal(ser.to_frame(), result)
 
+    def test_read_json_table_orient_none_column_label(self):
+        # GH#73219
+        df = pd.DataFrame([[1.0]], columns=[None])
+        out = StringIO(df.to_json(orient="table"))
+        result = pd.read_json(out, orient="table")
+        tm.assert_frame_equal(df, result)
+
     @pytest.mark.parametrize("labels", [[1, 2], [5, "5"], [True, False]])
     def test_read_json_table_orient_positional_records(self, labels):
         # GH#19129 "data" holding arrays rather than objects is read by position
